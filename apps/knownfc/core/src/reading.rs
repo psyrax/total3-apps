@@ -288,7 +288,10 @@ pub fn contactless(target: &Target, card: &mut (impl Card + Low)) -> Result<Capt
         }
         "MIFARE" => lowlevel::read_classic(card, target.sak.unwrap_or(0), target.uid, &mut frames).is_err(),
         "T2T" => lowlevel::read_type2(card, &mut frames).is_err(),
-        "VICINITY" => lowlevel::read_vicinity(card, target.uid, &mut frames).is_err(),
+        // Not read yet: lowlevel::read_vicinity sends [flags 0x22, opcode, ...] and nobody has seen
+        // on a unit which byte the reader takes as the opcode. If it is the first one, 0x22 is
+        // LOCK BLOCK, which cannot be undone. Enable once a read is captured on hardware.
+        "VICINITY" => { frames.issue("UNSUPPORTED", "VICC_BLOCK"); false }
         _ => { frames.issue("UNSUPPORTED", "NDEF"); false }
     };
     finish(frames, interrupted)

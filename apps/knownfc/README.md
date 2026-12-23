@@ -148,7 +148,9 @@ write opcodes are absent from the allow-list and the reader refuses them.
   authentication takes about half a second (the card stays silent and the secure processor waits
   out its timeout), so a 16-sector sweep takes hours. Nothing is written to the card.
 - **Type 2** (NTAG/Ultralight): every page, the capability container, lock bytes, counters and
-  the chip's signature. **ISO 15693**: system information and every readable block.
+  the chip's signature. **ISO 15693**: the reader code is written and tested against a fake, but it is switched off
+  in the read path (the tag is reported as unsupported) until the frame layout is confirmed on a
+  unit: with the wrong byte order the first byte sent would be a LOCK BLOCK.
 - **Offline data authentication** (`oda.rs`, `crypto.rs`, `capk_data.rs`): for a payment card,
   after the read and before redaction (`emv::redact` masks the number inside the signed records),
   the core recovers the issuer key from the scheme CA key of a bundled CAPK table (generated from

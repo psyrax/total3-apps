@@ -408,6 +408,8 @@ const VICC_READ_BLOCK: u8 = 0x20;
 const VICC_ADDRESSED: u8 = 0x22;
 
 /// Reads a vicinity (ISO 15693) tag: what it says about itself, then every block it gives up.
+// Kept and tested, but not called from reading.rs until the frame layout is confirmed on a unit.
+#[allow(dead_code)]
 pub(crate) fn read_vicinity(low: &mut impl Low, uid: &[u8], frames: &mut Frames) -> io::Result<()> {
     let mut blocks = 64usize;
     let mut info = vec![VICC_ADDRESSED, VICC_GET_SYSTEM_INFO];
