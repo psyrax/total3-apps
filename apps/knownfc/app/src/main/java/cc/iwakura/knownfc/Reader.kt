@@ -140,6 +140,7 @@ object Reader {
         onStage: (Stage) -> Unit,
         onCommand: (ByteArray) -> Unit,
         onSearch: ((String, List<String>) -> Unit)? = null,
+        deepDictionary: Boolean = false,
     ): Scan {
         return try {
             withClient { client ->
@@ -159,7 +160,13 @@ object Reader {
                 val chip = Icc.readIfPresent(client) { atr, channel ->
                     onStage(Stage.FOUND)
                     onStage(Stage.READING)
-                    Core.readContact(atr, { command -> asked(command, channel) }, backups.absolutePath)
+                    Core.readContact(
+                        atr,
+                        object : Core.Transceiver {
+                            override fun transceive(command: ByteArray) = asked(command, channel)
+                        },
+                        backups.absolutePath,
+                    )
                 }
                 if (chip != null) return@withClient Scan(chip, null, viaChip = true, transcript = transcript)
                 if (cancelled()) return@withClient Scan(null, "Escaneo cancelado.")
@@ -191,6 +198,7 @@ object Reader {
                     try {
                         val deadline = System.nanoTime() + waitMs * 1_000_000
                         var nextDetect = 0L
+                        var detectMode = 0
                         var nextSwipePoll = 0L
                         while (target == null && swipe == null) {
                             if (cancelled()) return@session Scan(null, "Escaneo cancelado.")
@@ -212,7 +220,8 @@ object Reader {
                             }
                             if (swipe == null && nfcReady && System.nanoTime() >= nextDetect) {
                                 nextDetect = System.nanoTime() + 400_000_000L
-                                val reply = client.request(Posil.PICC_DETECT, ParcelOut().ints(0).toByteArray())
+                                val reply = client.request(Posil.PICC_DETECT, ParcelOut().ints(Picc.DETECT_MODES[detectMode]).toByteArray())
+                                detectMode = (detectMode + 1) % Picc.DETECT_MODES.size
                                 val data = reply.body.data
                                 when {
                                     reply.ok && data != null -> {
@@ -239,9 +248,15 @@ object Reader {
                             val reply = client.request(Posil.PICC_APDU, ParcelOut().bytes(command).toByteArray(), 5_000)
                             reply.body.data?.takeIf { reply.ok && it.size >= 2 }
                         }
+                        // The reader below an APDU, for tags that do not speak ISO-DEP.
+                        val below = Picc.lowChannel(client)
+                        val transceiver = object : Core.Transceiver {
+                            override fun transceive(command: ByteArray) = asked(command, channel)
+                            override fun low(channel: Int, payload: ByteArray) = below.low(channel, payload)
+                        }
                         val json = Core.readContactless(
                             found.type, found.uid, found.atqa, found.sak ?: -1, found.ats,
-                            { command -> asked(command, channel) }, backups.absolutePath,
+                            transceiver, backups.absolutePath, deepDictionary,
                         )
                         Scan(json, null, viaChip = false, transcript = transcript)
                     } finally {
@@ -337,7 +352,7 @@ object Reader {
                     run(channel)
                     Raw(null, hex(atr), transcript, null)
                 } ?: Raw(null, null, emptyList(), "No hay tarjeta en la ranura del chip. Insértala y reintenta.")
-                else -> Picc.read(client, waitMs = waitMs, cancelled = cancelled) { t, channel ->
+                else -> Picc.read(client, waitMs = waitMs, cancelled = cancelled) { t, channel, _ ->
                     run(channel)
                     Raw(hex(t.uid), null, transcript, null)
                 }

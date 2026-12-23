@@ -23,6 +23,16 @@ object Posil {
     const val PICC_APDU = 66
     const val PICC_REMOVE = 67
     const val PICC_CLOSE = 68
+
+    // Below an APDU. These are reads: the reader authenticates a MIFARE sector, reads a block,
+    // or puts one ISO 14443-3 / ISO 15693 frame on the air. The write siblings
+    // (M1_BLOCK_WRITE = 71, M1_BLOCK_OPERATE = 72, NFCTAG_UPDATE = 203,
+    // EMULATION_WRITE_DATA = 65530) are deliberately absent and must stay absent: this app
+    // reads cards, it does not modify them.
+    const val PICC_M1_KEY_AUTH = 69
+    const val PICC_M1_BLOCK_READ = 70
+    const val PICC_EXEC_RAW_CMD = 73
+    const val PICC_EXEC_VICC_CMD = 74
     const val ICC_DETECT = 96
     const val ICC_OPEN = 97
     const val ICC_APDU = 98
@@ -51,18 +61,50 @@ object Posil {
         MAGCARD_OPEN, MAGCARD_CLOSE, MAGCARD_GET_DATA,
         PRINTER_CHECK, PRINTER_SET_PARAM, PRINTER_PRINT, PRINTER_CTRL_FEED,
         PICC_OPEN, PICC_DETECT, PICC_APDU, PICC_REMOVE, PICC_CLOSE,
+        PICC_M1_KEY_AUTH, PICC_M1_BLOCK_READ, PICC_EXEC_RAW_CMD, PICC_EXEC_VICC_CMD,
         ICC_DETECT, ICC_OPEN, ICC_APDU, ICC_CLOSE, ICC_SELECT_SLOT,
     )
 
     /** `null` when the request may be sent, else why it is refused. */
     fun refusal(cmd: Int, args: ByteArray): String? {
         if (cmd !in ALLOWED) return "command $cmd is not on the allow-list"
+        // A raw frame is the one command on the list whose meaning is not fixed by its id: the
+        // opcode travels inside. Allowing it would otherwise open writing through the back door,
+        // so the frame is read and only the read opcodes of each family are let through.
+        if (cmd == PICC_EXEC_RAW_CMD || cmd == PICC_EXEC_VICC_CMD) {
+            val frame = runCatching { ParcelIn(args).let { if (cmd == PICC_EXEC_VICC_CMD) it.int(); it.bytes() } }
+                .getOrNull() ?: return "malformed raw frame"
+            val refusal = rawRefusal(cmd, frame)
+            if (refusal != null) return refusal
+        }
         if (cmd == SP_POWER) {
             val on = runCatching { ParcelIn(args).let { if (it.int() == 1) it.int() else 0 } }.getOrDefault(0)
             // SP_POWER(0) marks the secure processor off in the daemon; nothing here may send it.
             if (args.size != 8 || on == 0) return "SP_POWER off (or malformed) is never sent"
         }
         return null
+    }
+
+    /** ISO 14443-3 read opcodes: READ, GET_VERSION, READ_SIG, READ_CNT, and the FAST_READ. */
+    private val RAW_READS = setOf(0x30, 0x60, 0x3C, 0x39, 0x3A)
+
+    /** ISO 15693 read opcodes: inventory, stay quiet, read single/multiple, system info. */
+    private val VICC_READS = setOf(0x01, 0x02, 0x20, 0x23, 0x2B, 0x2C)
+
+    /**
+     * `null` when a raw frame only reads. Named opcodes rather than a blocklist: an opcode that
+     * is not recognised is refused, so a new write command cannot slip through by being unknown.
+     */
+    fun rawRefusal(cmd: Int, frame: ByteArray): String? {
+        if (frame.isEmpty()) return "an empty raw frame is never sent"
+        return if (cmd == PICC_EXEC_VICC_CMD) {
+            // [flags, opcode, ...]; the opcode is the second byte.
+            val opcode = frame.getOrNull(1)?.toInt()?.and(0xFF) ?: return "vicinity frame without an opcode"
+            if (opcode in VICC_READS) null else "ISO 15693 opcode %02X is not a read".format(opcode)
+        } else {
+            val opcode = frame[0].toInt() and 0xFF
+            if (opcode in RAW_READS) null else "ISO 14443-3 opcode %02X is not a read".format(opcode)
+        }
     }
 
     private val VOID_REPLIES = setOf(2, 3, 4, 5, 6, 33, 50)

@@ -3,7 +3,7 @@
 # It only exports variables; it installs nothing. Run tools/setup.sh first.
 _t3_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 . "$_t3_dir/versions.conf"
-export JAVA_HOME="${T3_JDK_ROOT:-$HOME/Library/Java/JavaVirtualMachines}/$JDK_RELEASE/Contents/Home"
+export JAVA_HOME="${T3_JDK_ROOT:-$HOME/Library/Java/JavaVirtualMachines}/$JDK_RELEASE${JDK_HOME_SUFFIX:-}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 if [ ! -x "$JAVA_HOME/bin/java" ]; then

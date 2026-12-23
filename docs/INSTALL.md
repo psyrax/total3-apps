@@ -40,10 +40,10 @@ clone or emulate cards.
 You sign with your own key, so your image must admit **your** certificate instead of the
 project's.
 
-Requirements: macOS on Apple silicon for `tools/setup.sh` as written (its downloads are pinned for
-that host; on Linux install JDK 21 and the SDK packages listed in `tools/versions.conf` yourself
-and export `JAVA_HOME` and `ANDROID_HOME`), plus [rustup](https://rustup.rs) for Sigint's native
-core.
+Requirements: macOS on Apple silicon or Linux on x86_64 for `tools/setup.sh` (its downloads are
+pinned per host in `tools/versions.conf`; any other host install JDK 21 and the SDK packages
+listed there yourself and export `JAVA_HOME` and `ANDROID_HOME`), plus
+[rustup](https://rustup.rs) for Sigint's native core.
 
 ```
 git clone --recurse-submodules <this repository>

@@ -1,6 +1,7 @@
 //! Reads of synthetic cards through `reading`, with no hardware. Every number here is made up.
 
 use knownfc_core::isodep::Card;
+use knownfc_core::lowlevel::Low;
 use knownfc_core::present::card as present;
 use knownfc_core::reading::{contact, contactless, outcome_json, Target};
 use std::io;
@@ -36,6 +37,14 @@ impl<F: FnMut(&[u8]) -> io::Result<Option<Vec<u8>>>> Card for Script<F> {
     fn apdu(&mut self, command: &[u8]) -> io::Result<Option<Vec<u8>>> {
         self.asked.push(command.to_vec());
         (self.answer)(command)
+    }
+}
+
+/// A scripted card speaks APDUs only: every low-level channel answers "no", which is what a
+/// reader without MIFARE or vicinity support reports, and keeps these tests about EMV.
+impl<F> Low for Script<F> {
+    fn low(&mut self, _channel: u8, _payload: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
     }
 }
 
@@ -96,16 +105,21 @@ fn contactless_payment_card_is_read_and_its_number_is_truncated() {
     assert!(card.asked.iter().all(|c| !matches!(c[1], 0xA8 | 0xAE | 0x20 | 0x88)));
 }
 
+/// A reader whose low-level channels answer nothing — the state of this app before the MIFARE
+/// and vicinity support, and still what happens when a card is pulled out of the field mid-read.
+/// Each sector that could not be opened is named, instead of one blanket "unsupported".
 #[test]
-fn cards_below_iso_dep_yield_their_identity_and_say_what_is_missing() {
+fn cards_below_iso_dep_report_every_sector_they_could_not_open() {
     let mut never = script(|_| panic!("no APDU may be sent to a card that does not speak ISO-DEP"));
     let uid = hex("A1B2C3D4");
     let classic = contactless(&type_a(&uid, 0x08), &mut never).unwrap();
     assert!(!classic.complete);
     assert!(present(&classic).title.starts_with("MIFARE Classic"));
-    assert!(classic.issues.iter().any(|i| i.code == "UNSUPPORTED" && i.kind == "MFC_BLOCK"));
+    // SAK 0x08 is a 1K: sixteen sectors, none of which opened.
+    let denied = classic.issues.iter().filter(|i| i.code == "DENIED" && i.kind.starts_with("MFC_SECTOR_")).count();
+    assert_eq!(denied, 16, "{:?}", classic.issues);
     let tag = contactless(&type_a(&uid, 0x00), &mut never).unwrap();
-    assert!(tag.issues.iter().any(|i| i.code == "UNSUPPORTED" && i.kind == "T2_PAGE"));
+    assert!(tag.issues.iter().any(|i| i.code == "DENIED" && i.kind == "T2_PAGE"));
     assert_eq!(present(&tag).uid.as_deref(), Some("A1 B2 C3 D4"));
 }
 

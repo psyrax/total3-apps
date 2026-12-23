@@ -50,7 +50,7 @@ class PiccTest {
             card = { if (it.contentEquals(select)) hex("6F00 9000") else hex("6A82") },
         )
         started(daemon).use { client ->
-            val answers = Picc.read(client, pollMs = 5) { target, channel ->
+            val answers = Picc.read(client, pollMs = 5) { target, channel, _ ->
                 assertEquals(7, target.uid.size)
                 listOf(channel.exchange(select), channel.exchange(hex("00B2010C00")))
             }
@@ -71,7 +71,7 @@ class PiccTest {
         val daemon = FakeDaemon(detects = listOf(0 to TYPE_A))
         started(daemon).use { client ->
             try {
-                Picc.read<Unit>(client, pollMs = 5) { _, _ -> throw IllegalStateException("decoder failed") }
+                Picc.read<Unit>(client, pollMs = 5) { _, _, _ -> throw IllegalStateException("decoder failed") }
                 fail("expected the block's exception")
             } catch (e: IllegalStateException) {
                 assertEquals("decoder failed", e.message)
@@ -83,7 +83,7 @@ class PiccTest {
     private fun problemOf(daemon: FakeDaemon, waitMs: Long = 40, cancelled: () -> Boolean = { false }): ReaderException.Problem {
         started(daemon).use { client ->
             try {
-                Picc.read(client, waitMs = waitMs, pollMs = 5, cancelled = cancelled) { _, _ -> }
+                Picc.read(client, waitMs = waitMs, pollMs = 5, cancelled = cancelled) { _, _, _ -> }
                 fail("expected a ReaderException")
             } catch (e: ReaderException) {
                 return e.problem
@@ -120,7 +120,7 @@ class PiccTest {
     fun aSilentCardIsNullAndPinCommandsNeverLeave() {
         val daemon = FakeDaemon(detects = listOf(0 to TYPE_A))
         started(daemon).use { client ->
-            Picc.read(client, pollMs = 5) { _, channel ->
+            Picc.read(client, pollMs = 5) { _, channel, _ ->
                 assertNull(channel.exchange(hex("00B2010C00")))
                 for (refused in listOf("0020008008241234FFFFFFFFFF", "80AE8000021234", "0088000004AABBCCDD", "00240000", "002C0000")) {
                     try {

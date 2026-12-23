@@ -28,8 +28,15 @@ LOCK="$CACHE/setup.lock"
 say() { echo "setup: $*"; }
 die() { echo "setup: ERROR: $*" >&2; exit 1; }
 
-[ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ] || \
-  die "the pinned downloads are for macOS arm64; edit tools/versions.conf for another host."
+[ -n "${JDK_URL:-}" ] && [ -n "${CMDLINE_TOOLS_ZIP:-}" ] || \
+  die "no pinned downloads for host $T3_HOST; add a case to tools/versions.conf."
+
+# shasum is a Perl script on macOS and absent from a plain Linux box; sha*sum is the reverse.
+if command -v shasum >/dev/null 2>&1; then
+  sum() { shasum -a "$1" "$2" | awk '{print $1}'; }
+else
+  sum() { "sha$1sum" "$2" | awk '{print $1}'; }
+fi
 
 if [ "$DRY" = 0 ]; then
   mkdir -p "$CACHE"
@@ -47,7 +54,7 @@ fetch() { # url dest algo sum
       die "download failed: $url (check the network and re-run)."
     mv "$dest.part" "$dest"
   fi
-  got="$(shasum -a "$algo" "$dest" | awk '{print $1}')"
+  got="$(sum "$algo" "$dest")"
   if [ "$got" != "$want" ]; then
     rm -f "$dest"
     die "checksum mismatch for $(basename "$dest") (got $got). The file was removed; re-run, and if it repeats update tools/versions.conf."
@@ -55,7 +62,7 @@ fetch() { # url dest algo sum
 }
 
 # --- JDK -------------------------------------------------------------------------------------
-if [ -x "$JDK_DIR/Contents/Home/bin/java" ]; then
+if [ -x "$JDK_DIR$JDK_HOME_SUFFIX/bin/java" ]; then
   say "JDK $JDK_RELEASE already installed"
 elif [ "$DRY" = 1 ]; then
   say "would install JDK $JDK_RELEASE into $JDK_DIR"
@@ -64,12 +71,12 @@ else
   mkdir -p "$JDK_ROOT"
   tmp="$(mktemp -d "$JDK_ROOT/.t3-jdk.XXXXXX")"
   tar -xzf "$CACHE/$JDK_RELEASE.tar.gz" -C "$tmp"
-  [ -x "$tmp/$JDK_RELEASE/Contents/Home/bin/java" ] || { rm -rf "$tmp"; die "unexpected JDK archive layout."; }
+  [ -x "$tmp/$JDK_RELEASE$JDK_HOME_SUFFIX/bin/java" ] || { rm -rf "$tmp"; die "unexpected JDK archive layout."; }
   mv "$tmp/$JDK_RELEASE" "$JDK_DIR"
   rmdir "$tmp"
   say "installed JDK into $JDK_DIR"
 fi
-export JAVA_HOME="$JDK_DIR/Contents/Home"
+export JAVA_HOME="$JDK_DIR$JDK_HOME_SUFFIX"
 
 # --- command-line tools ----------------------------------------------------------------------
 SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"

@@ -17,9 +17,9 @@ All four are from the device itself. The card is a made-up one the app's self-te
   <img src="../../docs/screenshots/receipt.png" width="200" alt="Receipt preview before printing">
 </p>
 
-## Status (2026-12-21)
+## Status (2026-12-22)
 
-Version `0.6.2`. The app is shown on the device as **Sigint** (user request, 2026-12-20); the package id stays `cc.iwakura.knownfc` because the system image will admit the app by that id.
+Version `0.6.5`. The app is shown on the device as **Sigint** (user request, 2026-12-20); the package id stays `cc.iwakura.knownfc` because the system image will admit the app by that id.
 
 - Opens knowNFC backups (and `nfcprobe` FeliCa dumps) and shows the same reports as the desktop
   app. The decoding is the desktop's Rust code, built as a native library (`core/`).
@@ -30,8 +30,8 @@ Version `0.6.2`. The app is shown on the device as **Sigint** (user request, 202
   - The reading is the desktop's `isodep::read` (NDEF Type 4, Movilidad Integrada, payment
     applications without opening a transaction), driven from Rust; each APDU is a JNI call back
     into Kotlin, which sends it through `shared/posil`.
-  - The readers work at APDU level only, so a MIFARE Classic or a Type 2 tag yields its identity
-    and a partial capture. FeliCa is not offered by the reader's documented commands.
+  - Below the APDU channel (`lowlevel.rs`, 0.6.5) the reader also reads MIFARE Classic, Type 2
+    tags and ISO 15693: see the section below. FeliCa is not offered by the reader's commands.
   - Card numbers are truncated (first 6, last 4) by the desktop's `emv::redact` inside the core,
     before anything is returned, shown or saved. Answers are never logged, and the arrays that
     carried them are zeroed.
@@ -124,3 +124,42 @@ not shown, and the screen says why.
 Verified with synthetic cards in `core/tests/reading.rs` and, on the unit, with a real Madrid
 card (28 commands, about 3 s). A DESFire card with free-to-read files has not been tried on the
 unit.
+
+## MIFARE Classic, Type 2 and vicinity (0.6.5)
+
+The reader's daemon offers more than APDUs, and `shared/posil` now exposes it through
+`Core.Transceiver.low` (`lowlevel::channel`): MIFARE Classic authentication (`PICCARD_M1_KEY_AUTH`,
+Key A = 65 and Key B = 66) and block read (`PICCARD_M1_BLOCK_READ`), ISO 14443-3 raw frames
+(`PICCARD_EXEC_RAW_CMD`) and ISO 15693 commands (`PICCARD_EXEC_VICC_CMD`). **Read only:** the
+write opcodes are absent from the allow-list and the reader refuses them.
+
+- **Detection.** `PICC_DETECT` now rotates modes 0 (ISO 14443 A/B), 77 (`'M'`) and 88 (`'X'`) every
+  400 ms. The secure processor never reports a MIFARE Classic in mode 0; modes 77/88 answer
+  `4D 00 04 <uid> … 41 02 <ATQA> 42 01 <SAK>`. ISO-DEP cards keep answering mode 0.
+- **MIFARE Classic.** The core (Rust) opens each sector with the well-known keys, then with a
+  dictionary of **2,509 default keys** (Flipper's `mf_classic_dict.nfc` and Proxmark3's
+  `mfc_default_keys.dic`, union, most common first, `core/src/mfc_keys.txt`), Key A and Key B.
+  For each opened sector it records the key (`MFC_KEY_A`/`MFC_KEY_B`), every block (`MFC_BLOCK`)
+  and the access-bit report; a closed sector is reported as `DENIED MFC_SECTOR_nn`, not hidden.
+  No key recovery: nested, darkside and hardnested need reader timing the daemon does not give.
+- **Dictionary option** (`OPCIONES → DICCIONARIO MIFARE`). Off: the dictionary gets a 5-minute
+  budget against the first closed sector. On: every closed sector is swept with the whole
+  dictionary, A and B, until it opens (the sweep Flipper/Proxmark users know). Each failed
+  authentication takes about half a second (the card stays silent and the secure processor waits
+  out its timeout), so a 16-sector sweep takes hours. Nothing is written to the card.
+- **Type 2** (NTAG/Ultralight): every page, the capability container, lock bytes, counters and
+  the chip's signature. **ISO 15693**: system information and every readable block.
+- **Offline data authentication** (`oda.rs`, `crypto.rs`, `capk_data.rs`): for a payment card,
+  after the read and before redaction (`emv::redact` masks the number inside the signed records),
+  the core recovers the issuer key from the scheme CA key of a bundled CAPK table (generated from
+  the stock payment app's tables, every entry checked against its published SHA-1) and verifies
+  the SDA signature, or recovers the card's key (DDA, first half). The verdict is saved with the
+  capture as `oda_*` meta and shown under technical data; `cargo run --example oda -- <backup>`
+  prints the same report without a reader. It never sends INTERNAL AUTHENTICATE or GENERATE AC.
+- **Tooling on Linux.** `tools/setup.sh` and `tools/versions.conf` now pick the JDK and
+  command-line tools for the host: macOS arm64 and Linux x86_64.
+
+Verified on the unit on 2026-12-22: detection and full identity read of a MIFARE Classic 1K
+(SAK `88`, UID `511B42B4`) with the well-known keys rejected (0xF443), and the 16-sector
+dictionary sweep running; 0.6.2's DESFire and ISO-DEP reads unchanged. A card opened by a
+dictionary key has not been tried on the unit.

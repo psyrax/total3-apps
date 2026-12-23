@@ -28,7 +28,11 @@ mod desktop {
 }
 pub use desktop::*;
 
+pub mod capk_data;
+pub mod crypto;
 pub mod desfire;
+pub mod lowlevel;
+pub mod oda;
 pub mod present;
 pub mod reading;
 pub mod store;

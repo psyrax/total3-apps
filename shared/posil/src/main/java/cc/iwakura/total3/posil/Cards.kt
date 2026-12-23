@@ -23,6 +23,18 @@ fun interface ApduChannel {
     fun exchange(command: ByteArray): ByteArray?
 }
 
+/**
+ * The reader below an APDU: MIFARE Classic authentication and block reads, ISO 14443-3 raw
+ * frames and ISO 15693 commands. [channel] names the family; the ids match `lowlevel::channel`
+ * in the Rust core, which is the only caller.
+ *
+ * Reads only. [Posil.refusal] rejects the write ids outright and inspects every raw frame, so a
+ * caller cannot reach a write through this interface.
+ */
+fun interface LowChannel {
+    fun low(channel: Int, payload: ByteArray): ByteArray?
+}
+
 /** The gate every command APDU passes before it reaches a card. */
 object Apdu {
     /**
@@ -90,13 +102,20 @@ object Picc {
     const val CODE_NO_CARD = 0xF319
     const val CODE_SEVERAL_CARDS = 0xF37C
 
+    /**
+     * Detects to cycle through, one per poll: ISO 14443 A/B (0), MIFARE 'M' (77) and 'X' (88).
+     * The ISO detect never selects a MIFARE Classic; those only answer the last two, and a
+     * card that speaks ISO-DEP keeps answering mode 0.
+     */
+    val DETECT_MODES = intArrayOf(0, 77, 88)
+
     /** posrelay resets the touch/NFC coexistence node shortly after a close; the next open waits for it. */
     const val SETTLE_MS = 200L
     private const val REMOVE = 'R'.code
 
     /** What the reader reports about the card it selected. */
     class Target(
-        /** `'A'` (0x41) or `'B'` (0x42) as the reader names the card type. */
+        /** `'A'` (0x41), `'B'` (0x42) or `'M'` (0x4D, MIFARE Classic as the reader names it). */
         val type: Int,
         /** Logical channel, needed to release the card. */
         val channel: Int,
@@ -144,7 +163,7 @@ object Picc {
         waitMs: Long = 30_000,
         pollMs: Long = 500,
         cancelled: () -> Boolean = { false },
-        block: (Target, ApduChannel) -> T,
+        block: (Target, ApduChannel, LowChannel) -> T,
     ): T = client.session {
         // A reader left open by a previous client would make OPEN fail; any result is fine here.
         try {
@@ -160,9 +179,11 @@ object Picc {
         var target: Target? = null
         try {
             val deadline = System.nanoTime() + waitMs * 1_000_000
+            var mode = 0
             while (target == null) {
                 if (cancelled()) throw ReaderException(ReaderException.Problem.CANCELLED, "cancelled")
-                val reply = client.request(Posil.PICC_DETECT, ParcelOut().ints(0).toByteArray())
+                val reply = client.request(Posil.PICC_DETECT, ParcelOut().ints(DETECT_MODES[mode]).toByteArray())
+                mode = (mode + 1) % DETECT_MODES.size
                 val data = reply.body.data
                 when {
                     reply.ok && data != null -> target = parseDetect(data)
@@ -174,13 +195,56 @@ object Picc {
                     else -> pause(pollMs)
                 }
             }
-            block(target, Apdu.channel(client, Posil.PICC_APDU))
+            block(target, Apdu.channel(client, Posil.PICC_APDU), lowChannel(client))
         } finally {
             // Cleanup must not hide the result or the original failure.
             target?.let {
                 runCatching { client.request(Posil.PICC_REMOVE, ParcelOut().ints(REMOVE, it.channel).toByteArray(), 3_000) }
             }
             runCatching { client.request(Posil.PICC_CLOSE, timeoutMs = 3_000) }
+        }
+    }
+
+    /** Channel ids, mirrored by `lowlevel::channel` in the Rust core. */
+    const val LOW_RAW = 1
+    const val LOW_CLASSIC_AUTH = 2
+    const val LOW_CLASSIC_READ = 3
+    const val LOW_VICC = 4
+
+    /**
+     * Maps each low-level channel to its POSIL request, with the argument layout the daemon
+     * expects (taken from `POSIL.PiccardM1KeyAuth`, `PiccardM1BlockRead`, `PiccardExecRawCmd`
+     * and `PiccardExecViccCmd`).
+     *
+     * A card that refuses, or a reader that answers an error, becomes `null`: that is a fact
+     * about the card, not a failure of the link, and the core needs to tell them apart.
+     */
+    fun lowChannel(client: PosilClient): LowChannel = LowChannel { channel, payload ->
+        val (cmd, args) = when (channel) {
+            LOW_RAW -> Posil.PICC_EXEC_RAW_CMD to ParcelOut().bytes(payload).toByteArray()
+            LOW_VICC -> Posil.PICC_EXEC_VICC_CMD to ParcelOut().int(1).bytes(payload).toByteArray()
+            LOW_CLASSIC_AUTH -> {
+                // [key_b, block, key(6), uid(4..10)]. The daemon wants the SDK's key type
+                // (65 = A, 66 = B), not the boolean: 0/1 answers 0xF447 (bad argument).
+                if (payload.size < 8) return@LowChannel null
+                val keyB = payload[0].toInt() != 0
+                val block = payload[1].toInt()
+                val key = payload.copyOfRange(2, 8)
+                val uid = payload.copyOfRange(8, payload.size)
+                Posil.PICC_M1_KEY_AUTH to ParcelOut().int(if (keyB) 66 else 65).int(block).bytes(key).bytes(uid).toByteArray()
+            }
+            LOW_CLASSIC_READ -> {
+                if (payload.isEmpty()) return@LowChannel null
+                Posil.PICC_M1_BLOCK_READ to ParcelOut().int(1).int(payload[0].toInt() and 0xFF).toByteArray()
+            }
+            else -> return@LowChannel null
+        }
+        val reply = runCatching { client.request(cmd, args, timeoutMs = 5_000) }.getOrNull() ?: return@LowChannel null
+        when {
+            // An authentication has no payload: success is the status word alone.
+            reply.ok && reply.body.data == null -> byteArrayOf(0)
+            reply.ok -> reply.body.data
+            else -> null
         }
     }
 

@@ -4,9 +4,10 @@
 //! differences and the redaction, so nothing leaves it with a full card number.
 
 use crate::isodep::{self, Card};
+use crate::lowlevel::{self, Low};
 use crate::model::Capture;
 use crate::xixei::{self, Frames};
-use crate::{desfire, emv, present, protocol, store};
+use crate::{desfire, emv, oda, present, protocol, store};
 use std::io;
 use std::path::Path;
 
@@ -219,13 +220,16 @@ fn finish(mut frames: Frames, interrupted: bool) -> Result<Capture, String> {
     wipe(text);
     let mut capture = parsed.map_err(|error| error.to_string())?;
     capture.board_revision = READER.replace('_', " ");
+    // Offline authentication first: redact() masks the card number inside the very records
+    // the certificates sign, so after it the signature can never be reproduced.
+    oda::stamp(&mut capture);
     emv::redact(&mut capture);
     Ok(capture)
 }
 
 /// Reads the contactless card the reader selected. A card that does not speak ISO-DEP yields
 /// its identity only, because this reader offers nothing below APDUs.
-pub fn contactless(target: &Target, card: &mut impl Card) -> Result<Capture, String> {
+pub fn contactless(target: &Target, card: &mut (impl Card + Low)) -> Result<Capture, String> {
     let mut frames = Frames::new();
     frames.meta("reader", READER);
     let type_b = target.kind == b'B';
@@ -237,6 +241,8 @@ pub fn contactless(target: &Target, card: &mut impl Card) -> Result<Capture, Str
         Some(sak) if sak & 0x08 != 0 => "MIFARE",
         Some(0x00) => "T2T",
         None if !target.ats.is_empty() => "ISO_DEP",
+        // ISO 15693 tags carry no SAK and their UID always starts with E0.
+        None if target.uid.first() == Some(&0xE0) && target.uid.len() == 8 => "VICINITY",
         _ => "UNKNOWN",
     };
     frames.meta("technology", if type_b { "NFC_B" } else { "NFC_A" });
@@ -280,8 +286,9 @@ pub fn contactless(target: &Target, card: &mut impl Card) -> Result<Capture, Str
                 failed
             }
         }
-        "MIFARE" => { frames.issue("UNSUPPORTED", "MFC_BLOCK"); false }
-        "T2T" => { frames.issue("UNSUPPORTED", "T2_PAGE"); false }
+        "MIFARE" => lowlevel::read_classic(card, target.sak.unwrap_or(0), target.uid, &mut frames).is_err(),
+        "T2T" => lowlevel::read_type2(card, &mut frames).is_err(),
+        "VICINITY" => lowlevel::read_vicinity(card, target.uid, &mut frames).is_err(),
         _ => { frames.issue("UNSUPPORTED", "NDEF"); false }
     };
     finish(frames, interrupted)

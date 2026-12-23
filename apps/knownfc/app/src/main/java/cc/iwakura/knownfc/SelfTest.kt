@@ -19,15 +19,18 @@ object SelfTest {
     fun readSyntheticChip(directory: File, handedOver: MutableList<ByteArray>): String {
         val selectVisa = hex("00A4040007") + VISA + byteArrayOf(0)
         val record = tlv("70", tlv("5A", hex("4111111111111111")) + tlv("5F24", hex("301231")))
-        return Core.readContact(hex("3B6800000073C84013009000"), { command ->
-            val answer = when {
-                command.contentEquals(selectVisa) ->
-                    tlv("6F", tlv("84", VISA) + tlv("A5", tlv("50", "TARJETA SINTETICA".toByteArray()))) + OK
-                command.contentEquals(hex("00B2010C00")) -> record + OK
-                else -> hex("6A82")
+        val chip = object : Core.Transceiver {
+            override fun transceive(command: ByteArray): ByteArray {
+                val answer = when {
+                    command.contentEquals(selectVisa) ->
+                        tlv("6F", tlv("84", VISA) + tlv("A5", tlv("50", "TARJETA SINTETICA".toByteArray()))) + OK
+                    command.contentEquals(hex("00B2010C00")) -> record + OK
+                    else -> hex("6A82")
+                }
+                handedOver += answer // the same array the core receives, to check it comes back zeroed
+                return answer
             }
-            handedOver += answer // the same array the core receives, to check it comes back zeroed
-            answer
-        }, directory.absolutePath)
+        }
+        return Core.readContact(hex("3B6800000073C84013009000"), chip, directory.absolutePath)
     }
 }

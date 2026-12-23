@@ -29,9 +29,10 @@ pub extern "system" fn Java_cc_iwakura_knownfc_Core_describeBackup<'local>(
 mod reader {
     use super::answer;
     use crate::isodep::Card;
+    use crate::lowlevel::Low;
     use crate::{present, reading};
     use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
-    use jni::sys::{jint, jstring};
+    use jni::sys::{jboolean, jint, jstring};
     use jni::JNIEnv;
     use std::io;
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -65,6 +66,33 @@ mod reader {
         }
     }
 
+    impl Low for Bridge<'_, '_> {
+        fn low(&mut self, channel: u8, payload: &[u8]) -> io::Result<Option<Vec<u8>>> {
+            let sent = self.env.byte_array_from_slice(payload).map_err(io::Error::other)?;
+            let called = self.env.call_method(
+                self.transceiver,
+                "low",
+                "(I[B)[B",
+                &[JValue::Int(i32::from(channel)), JValue::Object(&sent)],
+            );
+            let _ = self.env.delete_local_ref(sent);
+            if self.env.exception_check().unwrap_or(true) {
+                let _ = self.env.exception_clear();
+                return Err(io::Error::other("the reader link failed"));
+            }
+            let object = called.and_then(|value| value.l()).map_err(io::Error::other)?;
+            if object.is_null() {
+                return Ok(None);
+            }
+            let reply = JByteArray::from(object);
+            let bytes = self.env.convert_byte_array(&reply).map_err(io::Error::other)?;
+            // A block of a transit card can hold a trip history: do not leave a copy behind.
+            let _ = self.env.set_byte_array_region(&reply, 0, &vec![0i8; bytes.len()]);
+            let _ = self.env.delete_local_ref(reply);
+            Ok(Some(bytes))
+        }
+    }
+
     fn bytes(env: &mut JNIEnv, array: &JByteArray) -> Vec<u8> {
         if array.is_null() { Vec::new() } else { env.convert_byte_array(array).unwrap_or_default() }
     }
@@ -83,7 +111,7 @@ mod reader {
         answer(env, json)
     }
 
-    /// `external fun readContactless(type, uid, atqa, sak, ats, transceiver, backupDir): String`
+    /// `external fun readContactless(type, uid, atqa, sak, ats, transceiver, backupDir, deep): String`
     #[no_mangle]
     pub extern "system" fn Java_cc_iwakura_knownfc_Core_readContactless<'local>(
         mut env: JNIEnv<'local>,
@@ -95,7 +123,9 @@ mod reader {
         ats: JByteArray<'local>,
         transceiver: JObject<'local>,
         directory: JString<'local>,
+        deep: jboolean,
     ) -> jstring {
+        crate::lowlevel::set_dictionary_all_sectors(deep != 0);
         let (uid, atqa, ats) = (bytes(&mut env, &uid), bytes(&mut env, &atqa), bytes(&mut env, &ats));
         finish(&mut env, &directory, |env| {
             let target = reading::Target { kind: kind as u8, uid: &uid, atqa: &atqa, sak: u8::try_from(sak).ok(), ats: &ats };

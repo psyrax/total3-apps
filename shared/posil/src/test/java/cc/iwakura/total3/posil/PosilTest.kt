@@ -68,7 +68,10 @@ class CodecTest {
     fun pinAndPowerOffAreNeverSent() {
         assertNotNull(Posil.refusal(63, ByteArray(0)))   // PED
         assertNotNull(Posil.refusal(130, ByteArray(0)))  // PED
-        assertNotNull(Posil.refusal(69, ByteArray(0)))   // untested raw contactless: not enabled
+        // 69 (M1_KEY_AUTH) is now on the list: it opens a sector to read it, and its write
+        // siblings stay off. The LowLevelRefusalTest below covers that boundary.
+        assertNull(Posil.refusal(69, ByteArray(0)))
+        assertNotNull(Posil.refusal(71, ByteArray(0)))   // M1_BLOCK_WRITE
         assertNotNull(Posil.refusal(Posil.SP_POWER, ParcelOut().ints(0).toByteArray()))
         assertNotNull(Posil.refusal(Posil.SP_POWER, ByteArray(0)))
         assertNull(Posil.refusal(Posil.SP_POWER, ParcelOut().ints(1).toByteArray()))
@@ -232,5 +235,56 @@ class SessionTest {
             }
         }
         assertFalse(130 in daemon.commands())
+    }
+}
+
+/**
+ * The gate on the low-level channels. These ids reach the card below an APDU, so what they may
+ * carry is the whole safety argument: reads yes, anything that changes a card no.
+ */
+class LowLevelRefusalTest {
+    private fun raw(frame: ByteArray) = Posil.refusal(Posil.PICC_EXEC_RAW_CMD, ParcelOut().bytes(frame).toByteArray())
+
+    private fun vicc(frame: ByteArray) =
+        Posil.refusal(Posil.PICC_EXEC_VICC_CMD, ParcelOut().int(1).bytes(frame).toByteArray())
+
+    @Test
+    fun theReadOpcodesOfATypeTwoTagArePermitted() {
+        assertNull(raw(hex("3004")))   // READ page 4
+        assertNull(raw(hex("60")))     // GET_VERSION
+        assertNull(raw(hex("3C00")))   // READ_SIG
+        assertNull(raw(hex("3900")))   // READ_CNT
+    }
+
+    @Test
+    fun everyWriteOpcodeIsRefused() {
+        // A2 WRITE and A0 COMPATIBILITY_WRITE change a page; 1B PWD_AUTH burns a try counter.
+        for (frame in listOf("A204DEADBEEF", "A004", "1BFFFFFFFF")) {
+            val refusal = raw(hex(frame))
+            assertNotNull("$frame must be refused", refusal)
+            assertTrue(refusal!!, refusal.contains("is not a read"))
+        }
+    }
+
+    @Test
+    fun anUnknownOpcodeIsRefusedRatherThanAssumedHarmless() {
+        assertNotNull(raw(hex("7F00")))
+        assertNotNull(raw(ByteArray(0)))
+    }
+
+    @Test
+    fun vicinityReadsPassAndVicinityWritesDoNot() {
+        assertNull(vicc(hex("222BE004010203040506")))   // GET_SYSTEM_INFO, addressed
+        assertNull(vicc(hex("2220E00401020304050600"))) // READ_SINGLE_BLOCK
+        assertNotNull(vicc(hex("2221E00401020304050600DEADBEEF"))) // WRITE_SINGLE_BLOCK
+        assertNotNull(vicc(hex("2227E004010203040506"))) // LOCK_AFI
+    }
+
+    @Test
+    fun theWriteRequestIdsAreNotOnTheAllowList() {
+        // M1_BLOCK_WRITE, M1_BLOCK_OPERATE, NFCTAG_UPDATE, EMULATION_WRITE_DATA.
+        for (cmd in listOf(71, 72, 203, 65530)) {
+            assertNotNull("request $cmd must stay off the allow-list", Posil.refusal(cmd, ByteArray(0)))
+        }
     }
 }

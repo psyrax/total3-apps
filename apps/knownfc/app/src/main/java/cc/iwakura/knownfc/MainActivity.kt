@@ -339,6 +339,7 @@ class MainActivity : Activity() {
                 Reader.scan(
                     backupsDir(),
                     cancelled = { cancelled.get() },
+                    deepDictionary = prefs.getBoolean(KEY_DICT, false),
                     onSearch = { title, log ->
                         runOnUiThread {
                             if (!cancelled.get()) {
@@ -798,6 +799,17 @@ class MainActivity : Activity() {
             addView(label("El tema se guarda en la app y se aplica a todas las pantallas.", 11f, Pulso.MUTED).pad(top = 8))
         }, below(14))
 
+        val dictOn = prefs.getBoolean(KEY_DICT, false)
+        content.addView(plate(Pulso.CYAN) {
+            addView(header("MIFARE CLASSIC · DICCIONARIO", Pulso.CYAN, if (dictOn) "ON" else "OFF"))
+            addView(label("Encendido: al leer una MIFARE Classic se prueban las 2.509 llaves conocidas (Flipper + Proxmark3) en los 16 sectores, Key A y Key B, hasta abrir cada uno. Cada llave fallida tarda ~0,5 s; el barrido completo dura horas. Apagado: sólo las 5 llaves comunes en todos los sectores y ~5 min de diccionario en el primer sector cerrado. Nunca escribe la tarjeta.", 12f, Pulso.MUTED).pad(top = 8))
+        }, below(14))
+
+        content.addView(button(if (dictOn) "DICCIONARIO MIFARE: ENCENDIDO" else "DICCIONARIO MIFARE: APAGADO", filled = false) {
+            prefs.edit().putBoolean(KEY_DICT, !dictOn).apply()
+            showOptions()
+        }, below(8))
+
         val files = backupsDir().listFiles { f -> f.isFile && f.name.endsWith(".json") }.orEmpty()
         val bytes = files.sumOf { it.length() }
         content.addView(plate(Pulso.CYAN) {
@@ -1185,6 +1197,7 @@ class MainActivity : Activity() {
     private companion object {
         const val TAG = "knownfc"
         const val KEY_THEME = "theme"
+        const val KEY_DICT = "mifare_dictionary"
         const val PICK_FILE = 1
         const val RECEIPT = "receipt"
         const val SCAN_CANCEL = "scan-cancel"
