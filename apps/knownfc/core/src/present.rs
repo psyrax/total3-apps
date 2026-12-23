@@ -3,7 +3,7 @@
 
 use crate::model::Capture;
 use crate::ndef::DisplayContent;
-use crate::{backup, desfire, emv, movilidad, ndef, suica, view};
+use crate::{backup, desfire, emv, explain, movilidad, ndef, suica, view};
 use std::path::Path;
 
 /// How a section's rows are laid out.
@@ -50,6 +50,39 @@ pub struct Card {
 
 fn section(title: &str, layout: Layout, rows: Vec<Vec<String>>) -> Option<Section> {
     (!rows.is_empty()).then(|| Section { title: title.to_owned(), layout, rows })
+}
+
+/// Every object the card answered, tag by tag, grouped by the file it came in, with the wording
+/// the desktop explorer uses. Covers the payment directory, the selected application, every
+/// record, each saved transaction and each GET DATA answer: a card with no transaction log still
+/// shows everything it gave.
+fn complete(capture: &Capture) -> Vec<Section> {
+    let mut kinds: Vec<&str> = Vec::new();
+    for region in &capture.regions {
+        if emv::is_region(&region.kind) && !kinds.contains(&region.kind.as_str()) {
+            kinds.push(&region.kind);
+        }
+    }
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for kind in kinds {
+        let notes = explain::notes(&capture.regions, kind);
+        if notes.is_empty() {
+            continue;
+        }
+        let about = explain::about(kind);
+        rows.push(vec![format!("▸ {}", view::region_label(kind)), if about.is_empty() { "—".to_owned() } else { about }]);
+        for note in notes {
+            let (name, meaning) = if note.place == "9F7F" && note.name == "Dato sin nombre conocido" {
+                ("Ciclo de vida del chip (CPLC)".to_owned(),
+                 format!("{} · datos de fabricación del chip (fabricante, lote y fechas), en el formato de cada fabricante", note.meaning))
+            } else {
+                (note.name, note.meaning)
+            };
+            let label = format!("{}{} · {}", "  ".repeat(usize::from(note.depth)), note.place, name);
+            rows.push(vec![label, if meaning.is_empty() { "—".to_owned() } else { meaning }]);
+        }
+    }
+    section("Datos EMV completos", Layout::Fields, rows).into_iter().collect()
 }
 
 fn pair(label: &str, value: impl Into<String>) -> Vec<String> {
@@ -105,6 +138,8 @@ pub fn card(capture: &Capture) -> Card {
             ]).collect(),
         ));
     }
+
+    sections.extend(complete(capture));
 
     if let Some(transit) = suica::report(capture) {
         let mut rows = Vec::new();

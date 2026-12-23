@@ -195,6 +195,20 @@ fn wipe(mut text: String) {
     unsafe { text.as_bytes_mut() }.fill(0);
 }
 
+/// GET DATA objects some payment chips answer that the shared reader does not ask for.
+/// 9F7F is the CPLC: where and when the chip was made. Read-only; opens no transaction.
+const EXTRA_GET_DATA: [u8; 1] = [0x7F];
+
+fn extra_data(card: &mut impl Card, frames: &mut Frames) {
+    for object in EXTRA_GET_DATA {
+        let Ok(Some(answer)) = card.apdu(&[0x80, 0xCA, 0x9F, object, 0x00]) else { continue };
+        let Some(data) = answer.strip_suffix(&[0x90, 0x00]) else { continue };
+        if !data.is_empty() {
+            frames.file(&format!("EMV_DATA_9F{object:02X}"), data);
+        }
+    }
+}
+
 /// Closes the frames into a capture. `interrupted` marks a read cut short by the reader link.
 fn finish(mut frames: Frames, interrupted: bool) -> Result<Capture, String> {
     if interrupted {
@@ -253,8 +267,18 @@ pub fn contactless(target: &Target, card: &mut impl Card) -> Result<Capture, Str
     let interrupted = match protocol {
         "ISO_DEP" => {
             // A DESFire card is asked in its own language first, while nothing is selected on it.
-            let interrupted = target.ats == desfire::ATS && desfire::read(card, &mut frames).is_err();
-            interrupted || isodep::read(&mut Chained(card), &mut frames).is_err()
+            let desfire_interrupted = target.ats == desfire::ATS && desfire::read(card, &mut frames).is_err();
+            if desfire_interrupted {
+                true
+            } else {
+                // After a clean ISO-DEP read, ask for the GET DATA objects the shared reader skips.
+                let mut chained = Chained(card);
+                let failed = isodep::read(&mut chained, &mut frames).is_err();
+                if !failed {
+                    extra_data(&mut chained, &mut frames);
+                }
+                failed
+            }
         }
         "MIFARE" => { frames.issue("UNSUPPORTED", "MFC_BLOCK"); false }
         "T2T" => { frames.issue("UNSUPPORTED", "T2_PAGE"); false }
@@ -273,6 +297,9 @@ pub fn contact(atr: &[u8], card: &mut impl Card) -> Result<Capture, String> {
     }
     let mut chip = Contact { card: Chained(card), directory: None };
     let interrupted = isodep::read(&mut chip, &mut frames).is_err();
+    if !interrupted {
+        extra_data(&mut chip, &mut frames);
+    }
     if let Some(source) = chip.directory {
         frames.meta("emv_directory", source);
     }

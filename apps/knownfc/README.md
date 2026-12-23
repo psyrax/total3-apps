@@ -42,6 +42,10 @@ Version `0.6.2`. The app is shown on the device as **Sigint** (user request, 202
 - Verified on the unit on 2026-12-20: contactless Type A and Type B, contact chip, magnetic
   stripe, printing and the front display.
 - Without access to the reader the scan view runs as a labelled demonstration.
+- SAM/PSAM (2026-12-21): the **SAM / PSAM** screen probes sockets 1..4 (SELECT_SLOT + DETECT +
+  OPEN for the ATR) and sends no APDU; the APDU console adds targets **SAM 1..4** for raw
+  administration (deliberately outside the card APDU gate; a write can change keys or state).
+  On the lab unit slots 1 and 2 detect a card but ICC_OPEN returns 0xF7C4, slot 3/4 0xF7CB.
 
 The look follows the desktop's "Pulso" palette with hard edges: cut-corner plates, a grid
 backdrop and the Chakra Petch typeface (bundled, SIL OFL 1.1, `licenses/ChakraPetch-OFL.txt`).

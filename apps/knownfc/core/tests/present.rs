@@ -56,6 +56,28 @@ fn saved_backup_round_trips_into_json_sections() {
 }
 
 #[test]
+fn payment_card_shows_every_object_it_answered() {
+    let wire = "BEGIN 1 1\n\
+META 1 reader Clip_Total_3\n\
+META 1 interface CONTACT\n\
+META 1 emv_aid A0000000041010\n\
+DATA 1 EMV_PPSE 0 6F2F840E325041592E5359532E4444463031A51DBF0C1A61184F07A0000000041010500D4341524E45542044454249544F\n\
+DATA 1 EMV_SFI_02_R_1 0 70148E12000000000000000042011E03420341031F03\n\
+END 1 complete 71\n";
+    let capture = parse_capture(wire.as_bytes(), 1).unwrap();
+    let shown = card(&capture);
+    let full = shown.sections.iter().find(|s| s.title == "Datos EMV completos").expect("complete section");
+    assert_eq!(full.layout, Layout::Fields);
+    assert!(full.rows.iter().any(|row| row[0].contains("4F · Identificador de aplicación") && row[1].contains("A0 00 00 00 04 10 10")));
+    assert!(full.rows.iter().any(|row| row[0].contains("50 · Etiqueta") && row[1].contains("CARNET DEBITO")));
+    assert!(full.rows.iter().any(|row| row[0].contains("8E · Verificación del titular") && row[1].contains("NIP")));
+    assert!(full.rows.iter().any(|row| row[0].starts_with('▸')));
+    // The concise summary stays above the full listing, and the JSON carries both.
+    assert!(shown.sections.iter().any(|s| s.title == "Tarjeta de pago"));
+    assert!(shown.to_json().contains("Datos EMV completos"));
+}
+
+#[test]
 fn bad_input_becomes_an_error_object_not_a_panic() {
     let dir = scratch("bad");
     let garbage = dir.join("x.json");

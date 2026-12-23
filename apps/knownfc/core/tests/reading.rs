@@ -119,6 +119,44 @@ fn a_chip_offering_both_families_is_read_over_iso_dep() {
 }
 
 #[test]
+fn a_chip_that_answers_get_data_9f7f_keeps_its_life_cycle() {
+    let cplc = tlv("9F7F", &[0x42; 42]);
+    let mut card = script({
+        let cplc = cplc.clone();
+        move |command| {
+            if command == [0x80, 0xCA, 0x9F, 0x7F, 0x00] {
+                return Ok(ok(cplc.clone()));
+            }
+            Ok(payment_application(command).unwrap_or_else(|| {
+                if command == select(b"2PAY.SYS.DDF01") {
+                    let entry = tlv("61", &[tlv("4F", &hex(VISA)), tlv("50", b"VISA DEBITO")].concat());
+                    ok(tlv("6F", &[tlv("84", b"2PAY.SYS.DDF01"), tlv("A5", &tlv("BF0C", &entry))].concat()))
+                } else {
+                    Some(vec![0x6A, 0x82])
+                }
+            }))
+        }
+    });
+    let uid = hex("04112233445566");
+    let capture = contactless(&type_a(&uid, 0x20), &mut card).unwrap();
+    let kept: Vec<u8> = capture.regions.iter().filter(|r| r.kind == "EMV_DATA_9F7F").flat_map(|r| r.bytes.clone()).collect();
+    assert_eq!(kept, cplc);
+    let shown = present(&capture);
+    let full = shown.sections.iter().find(|s| s.title == "Datos EMV completos").expect("complete section");
+    assert!(full.rows.iter().any(|row| row[0].contains("Ciclo de vida del chip")));
+    // A chip that refuses the extra GET DATA simply contributes nothing.
+    let mut quiet = script(|command| Ok(payment_application(command).unwrap_or_else(|| {
+        if command == select(b"2PAY.SYS.DDF01") {
+            ok(tlv("6F", &[tlv("84", b"2PAY.SYS.DDF01"), tlv("A5", &tlv("BF0C", &tlv("61", &tlv("4F", &hex(VISA)))))] .concat()))
+        } else {
+            Some(vec![0x6A, 0x82])
+        }
+    })));
+    let refused = contactless(&type_a(&uid, 0x20), &mut quiet).unwrap();
+    assert!(refused.regions.iter().all(|r| r.kind != "EMV_DATA_9F7F"));
+}
+
+#[test]
 fn a_card_removed_mid_read_gives_a_partial_capture() {
     let mut count = 0;
     let mut card = script(|command| {

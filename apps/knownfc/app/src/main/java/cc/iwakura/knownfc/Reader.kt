@@ -270,8 +270,11 @@ object Reader {
         }
     }
 
-    /** Readers the raw APDU console can target. */
-    enum class Target { CHIP, NFC }
+    /**
+     * Readers the raw APDU console can target. [samSlot] is 1..4 for the terminal's SAM/PSAM
+     * sockets (null for the card readers).
+     */
+    enum class Target(val samSlot: Int?) { CHIP(null), NFC(null), SAM1(1), SAM2(2), SAM3(3), SAM4(4) }
 
     /** Result of a raw APDU session: card identifiers when known, the answers, or a problem. */
     class Raw(val uid: String?, val atr: String?, val exchanges: List<Exchange>, val problem: String?)
@@ -301,12 +304,40 @@ object Reader {
                     lastAt = now
                 }
             }
-            when (target) {
+            val sam = target.samSlot
+            if (sam != null) {
+                // SAM/PSAM socket (1..4): raw administration. Deliberately outside Apdu.refusal:
+                // the payment-card gate blocks commands (e.g. internal authenticate / PIN) that
+                // administering a SAM needs. The caller is responsible for what it sends; a write
+                // can change the SAM's keys or state. Slot 0 is re-selected at the end.
+                val select = client.request(Posil.ICC_SELECT_SLOT, ParcelOut().bytes(byteArrayOf(sam.toByte())).toByteArray())
+                try {
+                    if (!select.ok) {
+                        Raw(null, null, emptyList(), "El socket SAM $sam no está disponible (error=${select.error}, code=0x%04X).".format(select.body.code))
+                    } else {
+                        val open = client.request(Posil.ICC_OPEN)
+                        if (!open.ok) {
+                            Raw(null, null, emptyList(), "La SAM $sam no abre: ICC_OPEN error=${open.error}, code=0x%04X.".format(open.body.code))
+                        } else {
+                            val atr = open.body.data?.let { hex(it) }
+                            val channel = ApduChannel { command ->
+                                val reply = client.request(Posil.ICC_APDU, ParcelOut().bytes(command).toByteArray(), 5_000)
+                                reply.body.data?.takeIf { reply.ok && it.size >= 2 }
+                            }
+                            run(channel)
+                            Raw(null, atr, transcript, null)
+                        }
+                    }
+                } finally {
+                    runCatching { client.request(Posil.ICC_CLOSE, timeoutMs = 3_000) }
+                    runCatching { client.request(Posil.ICC_SELECT_SLOT, ParcelOut().bytes(byteArrayOf(0)).toByteArray()) }
+                }
+            } else when (target) {
                 Target.CHIP -> Icc.readIfPresent(client, allowPinVerify = allowPin) { atr, channel ->
                     run(channel)
                     Raw(null, hex(atr), transcript, null)
                 } ?: Raw(null, null, emptyList(), "No hay tarjeta en la ranura del chip. Insértala y reintenta.")
-                Target.NFC -> Picc.read(client, waitMs = waitMs, cancelled = cancelled) { t, channel ->
+                else -> Picc.read(client, waitMs = waitMs, cancelled = cancelled) { t, channel ->
                     run(channel)
                     Raw(hex(t.uid), null, transcript, null)
                 }
@@ -318,6 +349,49 @@ object Reader {
         Raw(null, null, emptyList(), "El lector falló: ${e.message ?: e.reason}.")
     } catch (e: IOException) {
         Raw(null, null, emptyList(), "Se cortó la conexión con el lector: ${e.message}.")
+    }
+
+    /** One SAM/PSAM socket as the reader sees it: slot 1..4, detected, opened (ATR) or why not. */
+    class SamSlot(val slot: Int, val available: Boolean, val present: Boolean, val open: Boolean, val atr: String?, val note: String)
+
+    private fun samParams(paramsHex: String): ByteArray {
+        val clean = paramsHex.filter { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        require(clean.length % 2 == 0) { "slot_params hex impar" }
+        return ByteArray(clean.length / 2) { i -> clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+    }
+
+    /**
+     * SELECT_SLOT + DETECT (+ OPEN for the ATR) on the SAM/PSAM sockets 1..4; leaves slot 0
+     * selected. Blocking: call off the main thread. No APDU is sent to a SAM here.
+     */
+    fun samProbe(paramsHex: String = ""): List<SamSlot> = withClient { client ->
+        val params = samParams(paramsHex)
+        (1..4).map { slot ->
+            val sel = client.request(Posil.ICC_SELECT_SLOT, ParcelOut().bytes(byteArrayOf(slot.toByte()) + params).toByteArray())
+            if (!sel.ok) {
+                SamSlot(slot, available = false, present = false, open = false, atr = null,
+                    note = "no disponible (code=0x%04X)".format(sel.body.code))
+            } else try {
+                val det = client.request(Posil.ICC_DETECT)
+                if (!det.ok) {
+                    SamSlot(slot, available = true, present = false, open = false, atr = null,
+                        note = "vacío (code=0x%04X)".format(det.body.code))
+                } else {
+                    val op = client.request(Posil.ICC_OPEN)
+                    if (!op.ok) {
+                        SamSlot(slot, available = true, present = true, open = false, atr = null,
+                            note = "presente · ICC_OPEN error=${op.error} code=0x%04X".format(op.body.code))
+                    } else {
+                        runCatching { client.request(Posil.ICC_CLOSE, timeoutMs = 3_000) }
+                        val atr = op.body.data?.let { hex(it) }
+                        SamSlot(slot, available = true, present = true, open = true, atr = atr,
+                            note = "presente · ATR $atr")
+                    }
+                }
+            } finally {
+                runCatching { client.request(Posil.ICC_SELECT_SLOT, ParcelOut().bytes(byteArrayOf(0)).toByteArray()) }
+            }
+        }
     }
 
     /** A swipe's summary, or a sentence for the user saying why there is none. */

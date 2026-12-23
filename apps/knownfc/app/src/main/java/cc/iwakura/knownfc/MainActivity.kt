@@ -57,6 +57,8 @@ class MainActivity : Activity() {
     private var consoleDraft = ""
     private var consoleMutations: List<ByteArray> = emptyList()
     private var consoleMutationNote = ""
+    private var samOpen = false
+    private var samLast = ""
     /** The card on screen was read through the contact chip reader (allows chip + NIP). */
     private var lastViaChip = false
     /** NIP screen state: digits typed so far, up to 4. Never logged or saved. */
@@ -106,6 +108,7 @@ class MainActivity : Activity() {
         pinOpen = false
         lastViaChip = false
         consoleOpen = false
+        samOpen = false
         optionsOpen = false
         lastTranscript = emptyList()
         shownFile = null
@@ -133,6 +136,7 @@ class MainActivity : Activity() {
 
         content.addView(button("ESCANEAR", filled = true) { showScan(access.allowed) }, below(14))
         if (access.allowed) content.addView(button("CONSOLA APDU", filled = false) { showApduConsole() }, below(10))
+        if (access.allowed) content.addView(button("SAM / PSAM", filled = false) { showSam() }, below(10))
         content.addView(button("OPCIONES", filled = false) { showOptions() }, below(10))
 
         val files = backupsDir().listFiles { f -> f.isFile && f.name.endsWith(".json") }
@@ -876,6 +880,7 @@ class MainActivity : Activity() {
     private fun showApduConsole() {
         onHome = false
         consoleOpen = true
+        samOpen = false
         content.removeAllViews()
         content.addView(backLink("INICIO") { showHome() })
         content.addView(label("CONSOLA APDU", 28f, Pulso.NEON, Weight.BOLD, 0.08f))
@@ -898,6 +903,16 @@ class MainActivity : Activity() {
         targetRow.addView(targetKey(Reader.Target.CHIP, "CHIP"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
         targetRow.addView(targetKey(Reader.Target.NFC, "NFC"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         content.addView(targetRow, below(14))
+
+        // SAM/PSAM sockets: the same console, targeted at slot 1..4 (raw administration, no card gate).
+        val samTargets = listOf(Reader.Target.SAM1, Reader.Target.SAM2, Reader.Target.SAM3, Reader.Target.SAM4)
+        val samRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((i, t) in samTargets.withIndex()) {
+            samRow.addView(targetKey(t, "SAM ${t.samSlot}"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (i < samTargets.size - 1) marginEnd = dp(8)
+            })
+        }
+        content.addView(samRow, below(8))
 
         val input = EditText(this).apply {
             setTextColor(Pulso.TEXT)
@@ -966,6 +981,11 @@ class MainActivity : Activity() {
             addView(header("MUTACIONES", Pulso.CYAN, if (consoleMutations.isEmpty()) "" else consoleMutations.size.toString().padStart(2, '0')))
             addView(label("Genera variantes de la APDU del campo: barre CLA, INS, P1, P2 y Le, más 12 al azar. Lo que la app bloquea (PIN, GENERATE AC) no se genera.", 12f, Pulso.MUTED).pad(top = 8))
             addView(button("GENERAR MUTACIONES", filled = false) {
+                if (apduTarget.samSlot != null) {
+                    status.setTextColor(Pulso.AMBER)
+                    status.text = "Las mutaciones son para tarjetas: elige CHIP o NFC (no SAM)."
+                    return@button
+                }
                 val token = input.text.toString().split(Regex("\\s+")).firstOrNull { it.isNotEmpty() }
                 val base = token?.let { t ->
                     val clean = t.filter { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
@@ -995,6 +1015,11 @@ class MainActivity : Activity() {
 
         if (consoleMutations.isNotEmpty()) {
             content.addView(button("ENVIAR TODAS (${consoleMutations.size})", filled = true) {
+                if (apduTarget.samSlot != null) {
+                    status.setTextColor(Pulso.AMBER)
+                    status.text = "Las mutaciones son para tarjetas: elige CHIP o NFC (no SAM)."
+                    return@button
+                }
                 val batch = consoleMutations
                 status.setTextColor(Pulso.CYAN)
                 status.text = "ENVIANDO ${batch.size}…"
@@ -1066,7 +1091,43 @@ class MainActivity : Activity() {
             }
             showEmvyResult(report) { showApduConsole() }
         }, below(10))
-        content.addView(note("Los APDUs van tal cual a la tarjeta. La app sigue bloqueando comandos de PIN (VERIFY/CHANGE) y de pago (GENERATE AC)."), below(10))
+        content.addView(note("Los APDUs van tal cual a la tarjeta. La app sigue bloqueando comandos de PIN (VERIFY/CHANGE) y de pago (GENERATE AC). En los destinos SAM 1..4 ese bloqueo NO se aplica: las APDUs van crudas a la SAM (administración) y una escritura puede cambiar sus claves o su estado."), below(10))
+    }
+
+    /** SAM/PSAM sockets 1..4: probe (SELECT_SLOT + DETECT + OPEN) and show the status of each. */
+    private fun showSam() {
+        onHome = false
+        samOpen = true
+        consoleOpen = false
+        optionsOpen = false
+        content.removeAllViews()
+        content.addView(backLink("INICIO") { showHome() })
+        content.addView(label("SAM / PSAM", 28f, Pulso.NEON, Weight.BOLD, 0.08f))
+        content.addView(label("// SOCKETS SAM 1..4 · DETECTAR Y ABRIR (ATR)", 11f, Pulso.MUTED, Weight.MONO, 0.08f).pad(top = 6))
+        content.addView(button("PROBAR SAM 1..4", filled = true) {
+            thread(name = "sam-probe") {
+                val text = try {
+                    Reader.samProbe().joinToString("\n") { s -> "slot ${s.slot}: ${s.note}" }
+                } catch (e: Throwable) {
+                    "La prueba falló: ${e.message ?: e.javaClass.simpleName}."
+                }
+                Log.i(TAG, "sam probe: " + text.replace("\n", " | "))
+                runOnUiThread {
+                    samLast = text
+                    if (samOpen) showSam()
+                }
+            }
+        }, below(14))
+        content.addView(plate(Pulso.LINE) {
+            addView(header("SALIDA", Pulso.CYAN))
+            addView(label(if (samLast.isEmpty()) "Sin probar todavía." else samLast, 12f, Pulso.TEXT, Weight.MONO).apply { setTextIsSelectable(true) }.pad(top = 8))
+        }, below(12))
+        content.addView(button("CONSOLA APDU → SAM", filled = false) {
+            apduTarget = Reader.Target.SAM1
+            consoleDraft = ""
+            showApduConsole()
+        }, below(10))
+        content.addView(note("Probar solo detecta y, si la SAM abre, lee su ATR: no envía APDUs. Para hablar con la SAM elige SAM 1..4 en la CONSOLA APDU: esas APDUs van crudas (sin el bloqueo de tarjetas), y una escritura puede cambiar claves o estado de la SAM. En esta unidad los slots 1 y 2 detectan tarjeta pero ICC_OPEN devuelve 0xF7C4."), below(10))
     }
 
     // --------------------------------------------------------------------------------- pieces
