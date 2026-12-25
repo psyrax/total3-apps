@@ -214,3 +214,23 @@ Things an app must get right, each learned from a failure on the unit:
   `setSoftApConfiguration` all work. 2.4 GHz came up at 2412 and 2457 MHz, 5 GHz at 5805 MHz. The
   hotspot switches itself off after 10 minutes without clients (`mIdleShutdownTimeoutMillis=600000`).
   An update installed over the system app with `adb install -r` keeps the privileged permissions.
+
+## Cellular modem from an app (measured 2026-12-25)
+
+Measured with `apps/layer` and its shell probe; see `apps/layer/README.md` for the commands.
+No cell identifier is written here: they say where the unit is.
+
+- An ordinary app with `ACCESS_FINE_LOCATION` and location switched on gets the modem's cell
+  list (`TelephonyManager.requestCellInfoUpdate`); a request every 5 seconds was answered with a
+  fresh reading each time. One LTE cell (the serving one) was reported, with operator, PCI,
+  channel, TAC, cell id, RSRP, RSRQ and SNR; bandwidth unavailable; no neighbours at that time.
+- `CellIdentityLte.getBands()` returns `0` on this modem. Work the band out from the channel.
+- `TelephonyManager.requestNetworkScan` needs `MODIFY_PHONE_STATE` (signature or privileged) plus
+  location, per the AOSP 15 source: an ordinary app cannot call it. `com.android.shell` holds
+  that permission, so a probe run with `app_process` from `adb shell` can.
+- A one-shot scan of every LTE band completed in 25 seconds and returned 10 cells, 5 of them
+  LTE, one per operator, each with PCI, channel, TAC, cell id, RSRP, RSRQ and SNR. Mobile data
+  and automatic network selection were back right after.
+- A bare `app_process` must call the hidden `ActivityThread.initializeMainlineModules()` before
+  using telephony managers; without it `requestNetworkScan` returns null (logcat:
+  `TelephonyScanManager: requestNetworkScan NPE`).

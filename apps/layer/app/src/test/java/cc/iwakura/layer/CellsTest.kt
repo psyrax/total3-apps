@@ -63,6 +63,8 @@ class CellsTest {
 
     @Test fun theBandAndroidNamesWinsOverTheTable() {
         assertEquals(4, raw(earfcn = 66786, bands = intArrayOf(4))!!.band)
+        // Band 0 is what this terminal's modem reports: not a band, so the table decides.
+        assertEquals(66, raw(earfcn = 66786, bands = intArrayOf(0))!!.band)
     }
 
     @Test fun aNegativeAgeFromClockSkewBecomesZero() {

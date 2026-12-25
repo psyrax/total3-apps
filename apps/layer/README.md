@@ -4,9 +4,9 @@ Shows the LTE cells around the terminal with their signal, so you can walk with 
 where reception is best. It uses only the terminal's own modem, through Android's public
 telephony API: no extra hardware, no network access, nothing stored.
 
-Status (2026-12-25), version `0.1.0`: **written and host-tested; never run on a unit or an
-emulator.** The device was not connected when this was built, so everything under "Not verified"
-below is still open.
+Status (2026-12-25), version `0.1.0`: runs on the unit as an ordinary app. The list and the live
+view are verified there; the search for other networks is verified only through a shell probe
+(below), because the app itself needs a privileged install to run it.
 
 ## Screens
 
@@ -51,16 +51,48 @@ adb -s <serial> shell am start -n cc.iwakura.layer/.MainActivity --ez selftest t
 adb -s <serial> logcat -d -s layer
 ```
 
+## Measured on the unit (2026-12-25, AOSP 15, ordinary install)
+
+- The app starts in the `untrusted_app` domain; with the location permission granted and
+  location on, `requestCellInfoUpdate` answers every 5-second request with a fresh reading.
+- At the place and time of the test the modem reported **one** LTE cell, the one in use, with
+  every field (operator, PCI, channel, TAC, cell id, RSRP, RSRQ, SNR) except the bandwidth.
+  No neighbour cells were reported; whether it ever reports them is not known.
+- The modem names the band as `0`. Layer ignores that and works the band out from the channel.
+- The search screen says, as designed, that an ordinary install cannot search.
+- Settings › SIM › "Automatically select network" off lists other operators (checked by hand
+  by the owner), so the modem can search.
+
+### What the search returns (shell probe)
+
+`probe/ScanProbe.java` runs one `requestNetworkScan` from `adb shell` with `app_process`; the
+shell identity holds `MODIFY_PHONE_STATE`. It is a measurement tool, not part of the app: it is
+pushed, run once and deleted. It prints the operator code, the band, which fields came and the
+signal, never a TAC, cell id, PCI or channel.
+
+- One pass over every LTE band took **25 seconds** and reported complete.
+- **10 cells, 5 of them LTE: one per operator**, five operators. This is a search for networks,
+  not a survey of every cell: do not expect several cells of one operator.
+- Each LTE entry carries PCI, a real channel (they fall in bands 7, 26 and 28), TAC, cell id,
+  RSRP, RSRQ and SNR. Three operators came on band 26 with the same signal level, which looks
+  like one shared cell announced under three codes; not confirmed.
+- Mobile data answered again within seconds of the end, and network selection stayed automatic.
+
+```
+javac -source 17 -target 17 -cp $ANDROID_HOME/platforms/android-36/android.jar -d out apps/layer/probe/ScanProbe.java
+$ANDROID_HOME/build-tools/36.0.0/d8 --min-api 35 --lib $ANDROID_HOME/platforms/android-36/android.jar --output scan-probe.jar out/*.class
+adb -s <serial> push scan-probe.jar /data/local/tmp/
+adb -s <serial> shell 'CLASSPATH=/data/local/tmp/scan-probe.jar app_process /system/bin ScanProbe 120'
+adb -s <serial> shell rm /data/local/tmp/scan-probe.jar
+```
+
 ## Not verified
 
-- Anything on a device: that the app starts, that `requestCellInfoUpdate` returns cells on this
-  AOSP 15 with this MediaTek modem, which fields neighbour cells carry, and how often the modem
-  really refreshes (the app asks every 5 seconds and shows each reading's age).
-- The whole search: whether this modem supports it, which fields it returns, how long it takes
-  and whether mobile data comes back afterwards. It needs the privileged install first.
-- The cheapest check that the modem can search at all needs no code: Settings › Network &
-  internet › SIM › switch off "Automatically select network" and see whether other operators are
-  listed. Choose none and switch automatic selection back on.
+- The search from inside the app (needs the privileged install), stopping one half way, and the
+  search screen with real results.
+- Neighbour cells in the list, and the live view while walking.
+- Behaviour without a SIM, in airplane mode, with location off and with the permission denied:
+  written, not exercised on the unit.
 
 ## Layout
 

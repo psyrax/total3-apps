@@ -90,7 +90,8 @@ object Cells {
         return Cell(
             pci = id,
             plmn = plmn(mcc, mnc),
-            band = bands.firstOrNull() ?: channel?.let(::band),
+            // This terminal's modem names band 0, which is no band: only a real one wins.
+            band = bands.firstOrNull { it > 0 } ?: channel?.let(::band),
             earfcn = channel,
             mhz = channel?.let(::mhz),
             widthMhz = known(bandwidthKhz)?.takeIf { it > 0 }?.let { it / 1000.0 },
