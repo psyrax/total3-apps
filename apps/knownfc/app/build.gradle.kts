@@ -17,8 +17,8 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
-    // The reader relay admits this app by package name and signing certificate, so debug builds
-    // use the stable key too when tools/build.sh provides it (docs/signing/README.md).
+    // Debug builds use the stable key too when tools/build.sh provides it, so they install over
+    // the released app; a clean image also admits the app by that certificate (docs/signing/README.md).
     val houseKeystore = System.getenv("T3_KEYSTORE")
     if (houseKeystore != null) {
         signingConfigs {

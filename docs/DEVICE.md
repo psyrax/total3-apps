@@ -234,3 +234,31 @@ No cell identifier is written here: they say where the unit is.
 - A bare `app_process` must call the hidden `ActivityThread.initializeMainlineModules()` before
   using telephony managers; without it `requestNetworkScan` returns null (logcat:
   `TelephonyScanManager: requestNetworkScan NPE`).
+
+## Lab image open to every app (measured 2026-12-25)
+
+The firmware project reflashed the unit with a lab image whose relay runs as `posrelay -P` and
+whose policy lets ordinary apps reach the relay socket and the front display. This replaces the
+three gates described above for lab images; a clean image keeps them (firmware project's word,
+not measured here).
+
+Measured with Sigint 0.6.5 rebuilt under a package name the image never registered
+(`cc.iwakura.knownfc.probe`) and signed with the Android debug key
+(`CN=Android Debug`, not the project certificate):
+
+- `adb -s $S shell ps -A -o ARGS | grep posrelay` → `posrelay -P`.
+- The process runs as `u:r:untrusted_app:s0:…`, not `pos_client_app`.
+- logcat: `posrelay: client uid … (cc.iwakura.knownfc.probe) accepted`, then
+  `connected to /dev/socket/posild … proxying`, `POSIL version 4`, `SP state 3`.
+- One 25-second scan with no card: `frames c->d 93 d->c 97 blocked 0`, the app reports "no card
+  detected", and the front display took 333 frames at 29 ms per write. No SELinux denial for
+  the app in logcat.
+- The self-test passes (`apdus=26 saved=true`).
+- The released Sigint, signed with the project key, now runs as `untrusted_app` too (it was
+  `pos_client_app` before this image); the relay accepts it and its self-test passes.
+- Not measured: a read of a real card from the debug-signed build, and the printer.
+
+Unchanged: Android refuses an unsigned APK and refuses an update signed with another key, and
+Wired, preinstalled as a privileged app, only takes updates signed like the copy in the image.
+`MODIFY_PHONE_STATE` is still not granted to an ordinary app (`apps/layer` logs
+`canSearch=false`).

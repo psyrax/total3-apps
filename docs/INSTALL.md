@@ -6,7 +6,7 @@ stock firmware, or on plain AOSP, they install but cannot reach the hardware:
 
 | App | What the image must do for it |
 |---|---|
-| Sigint (`cc.iwakura.knownfc`) | Ship the `posrelay` service and admit the app to the card readers and printer, by package name **and** signing certificate. |
+| Sigint (`cc.iwakura.knownfc`) | Ship the `posrelay` service and let the app reach the card readers and printer. A **lab** image (since 2026-12-25) lets any installed app through, signed with any key; a **clean** image admits an app by package name **and** signing certificate. |
 | Wired (`cc.iwakura.wired`) | Install the app as a privileged system app with `TETHER_PRIVILEGED` and `OVERRIDE_WIFI_CONFIG`, plus a hidden-API exemption. |
 
 Why: the terminal has no standard Android NFC (its readers sit behind a secure processor), and
@@ -29,7 +29,8 @@ clone or emulate cards.
    SHA-256 must be
    `ED:A6:F8:34:DD:38:4A:57:4E:7A:2B:48:6D:4D:01:26:7D:DE:E0:12:9E:C1:0D:C4:D7:00:49:1D:31:DE:98:E4`
    (the certificate itself is in `signing/total3apps-cert.hex`).
-3. Build the device image so that it admits that certificate: see "The image" below.
+3. Build the device image: see "The image" below. A lab image needs nothing registered for
+   Sigint; a clean image must admit that certificate.
 4. Flash the image, then:
    - Sigint: `adb -s <serial> install sigint.apk`.
    - Wired: it is already inside the image as a system app. Later versions signed with the same
@@ -37,8 +38,9 @@ clone or emulate cards.
 
 ## Path B: build the apps yourself
 
-You sign with your own key, so your image must admit **your** certificate instead of the
-project's.
+You sign with your own key. On a lab image that is enough for Sigint and EMVy: any key works,
+the debug key included. On a clean image, and for Wired on either, the image must admit
+**your** certificate instead of the project's.
 
 Requirements: macOS on Apple silicon or Linux on x86_64 for `tools/setup.sh` (its downloads are
 pinned per host in `tools/versions.conf`; any other host install JDK 21 and the SDK packages
@@ -95,8 +97,9 @@ yet. `--pos-app` is in an open pull request and `--priv-app` has not been publis
 are merged there, this section describes what the build will look like, not something you can
 run from `main`.
 
-Admitting Sigint to the readers (the app is installed with adb; the image only learns its
-identity):
+Admitting Sigint to the readers on a **clean** image (the app is installed with adb; the image
+only learns its identity). A lab image built from the kit on or after 2026-12-25 skips this:
+its relay runs open (`posrelay -P`) and its policy lets ordinary apps reach it.
 
 ```
 # the certificate as one line of hex DER (for the released APK it is docs/signing/total3apps-cert.hex)
